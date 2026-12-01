@@ -9,7 +9,12 @@ import {
 import type { ClientSession, DeleteResult, FilterQuery, Model, Types, UpdateQuery } from 'mongoose';
 import type { UserSubmittedMessageFieldPath } from 'librechat-data-provider';
 import type { SearchParams } from 'meilisearch';
-import type { PlaygroundHistory, PublicationView, RowWitness } from './playgroundHistory';
+import type {
+  PlaygroundHistory,
+  PublicationRead,
+  PublicationView,
+  RowWitness,
+} from './playgroundHistory';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type { ISubagentContentChunk } from '~/models/subagentContent';
 import type { CheckpointReservation } from './checkpointPublication';
@@ -583,8 +588,7 @@ function observe(row: Partial<IMessage>, witness: RowWitness) {
   for (const key of privateMarkers) delete row[key];
 }
 
-interface MessageQueryOptions {
-  ownership?: Promise<PublicationView | null>;
+interface MessageQueryOptions extends PublicationRead {
   limit?: number;
   sort?: Record<string, 1 | -1> | false;
 }
@@ -1007,8 +1011,14 @@ export interface MessageMethods {
     tenantId?: string;
     limitPerThread: number;
   }): Promise<ParentSubagentTaskRecord[]>;
-  getMessage(params: { user: string; messageId: string }): Promise<IMessage | null>;
-  getBranchLinks(params: { user: string; conversationId: string }): Promise<BranchLinkRow[]>;
+  getMessage(
+    params: { user: string; messageId: string },
+    options?: PublicationRead,
+  ): Promise<IMessage | null>;
+  getBranchLinks(
+    params: { user: string; conversationId: string },
+    options?: PublicationRead,
+  ): Promise<BranchLinkRow[]>;
   getMessagesByCursor(
     filter: FilterQuery<IMessage>,
     options?: {
@@ -5101,7 +5111,7 @@ export function createMessageMethods(
   function readHistory<T>(
     filter: FilterQuery<IMessage>,
     load: (witness?: RowWitness) => Promise<T>,
-    ownership?: Promise<PublicationView | null>,
+    options?: PublicationRead,
   ): Promise<T> {
     if (
       !deps.readPlaygroundHistory ||
@@ -5112,7 +5122,7 @@ export function createMessageMethods(
     return deps.readPlaygroundHistory(
       { user: filter.user, conversationId: filter.conversationId },
       load,
-      { ownership },
+      options,
     );
   }
 
@@ -5134,26 +5144,19 @@ export function createMessageMethods(
     claimSubagentTaskResult,
     releaseSubagentTaskResultClaim,
     getMessages: (filter, select, options) =>
-      readHistory(
-        filter,
-        (witness) => getMessages(filter, select, options, witness),
-        options?.ownership,
-      ),
+      readHistory(filter, (witness) => getMessages(filter, select, options, witness), options),
     getConversationTraceRefs,
     hasSampledTraceMessage,
     getMessagesForSubagentThreadView,
     listSubagentTasksForThreads,
-    getMessage: (identity) =>
+    getMessage: (identity, options) =>
       deps.readPlaygroundMessage
-        ? deps.readPlaygroundMessage(identity, (witness) => getMessage(identity, witness))
+        ? deps.readPlaygroundMessage(identity, (witness) => getMessage(identity, witness), options)
         : getMessage(identity),
-    getBranchLinks: (scope) => readHistory(scope, (witness) => getBranchLinks(scope, witness)),
+    getBranchLinks: (scope, options) =>
+      readHistory(scope, (witness) => getBranchLinks(scope, witness), options),
     getMessagesByCursor: (filter, options) =>
-      readHistory(
-        filter,
-        (witness) => getMessagesByCursor(filter, options, witness),
-        options?.ownership,
-      ),
+      readHistory(filter, (witness) => getMessagesByCursor(filter, options, witness), options),
     searchMessages,
     deleteMessages,
     deleteMessage,
