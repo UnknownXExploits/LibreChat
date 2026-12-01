@@ -19,6 +19,7 @@ import type { ShortcutBinding } from '@librechat/chat';
 import type { ShortcutOverride } from '~/store/misc';
 import useOpenConversationId from '~/hooks/Conversations/useOpenConversationId';
 import { useArchiveConvoMutation, useGetStartupConfig } from '~/data-provider';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { mainTextareaId, NotificationSeverity } from '~/common';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { showFilesDialogAtom } from '~/store/filesDialog';
@@ -530,6 +531,7 @@ export function useShortcutActions(): ShortcutAction[] {
   const isRetentionEnforced = isForcedTemporaryRetention(startupConfig?.interface?.retentionMode);
 
   const archiveMutation = useArchiveConvoMutation();
+  const run = useSetAtom(runPlaygroundAction);
   /** The archive outlives the key press: the chat it replaces is the one open when it lands. */
   const getOpenConversationId = useOpenConversationId();
 
@@ -788,27 +790,32 @@ export function useShortcutActions(): ShortcutAction[] {
     if (archiveMutation.isLoading) {
       return false;
     }
-    archiveMutation.mutate(
-      { conversationId: convoId, isArchived: true },
-      {
-        onSuccess: () => {
-          if (getOpenConversationId() !== convoId) {
-            return;
-          }
-          newConversation();
-          navigate('/c/new', { replace: true });
-        },
-        onError: () => {
-          showToast({
-            message: localize('com_ui_archive_error'),
-            severity: NotificationSeverity.ERROR,
-            showIcon: true,
-          });
-        },
-      },
+    run(
+      () =>
+        archiveMutation.mutate(
+          { conversationId: convoId, isArchived: true },
+          {
+            onSuccess: () => {
+              if (getOpenConversationId() !== convoId) {
+                return;
+              }
+              newConversation();
+              navigate('/c/new', { replace: true });
+            },
+            onError: () => {
+              showToast({
+                message: localize('com_ui_archive_error'),
+                severity: NotificationSeverity.ERROR,
+                showIcon: true,
+              });
+            },
+          },
+        ),
+      convoId,
     );
     return true;
   }, [
+    run,
     localize,
     showToast,
     routeConvoId,

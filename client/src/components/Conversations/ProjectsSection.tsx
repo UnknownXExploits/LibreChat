@@ -1,4 +1,5 @@
 import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useSetAtom } from 'jotai';
 import { useDrop } from 'react-dnd';
 import { useRecoilValue } from 'recoil';
 import * as Ariakit from '@ariakit/react';
@@ -42,6 +43,7 @@ import {
 import { workspaceFocusEvent, workspaceNameInput } from '~/components/Projects/ProjectEditor';
 import ProjectCreateDialog from '~/components/Projects/ProjectCreateDialog';
 import ProjectDeleteDialog from '~/components/Projects/ProjectDeleteDialog';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import ProjectEditDialog from '~/components/Projects/ProjectEditDialog';
 import { useLocalize, useLocalStorage, useNewConvo } from '~/hooks';
 import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
@@ -191,6 +193,7 @@ const ProjectItem = memo(
     const [searchParams, setSearchParams] = useSearchParams();
     const queryClient = useQueryClient();
     const { newConversation } = useNewConvo();
+    const run = useSetAtom(runPlaygroundAction);
     const conversationId = useRecoilValue(store.conversationIdByIndex(0));
     const menuId = useId();
     const [expanded, setExpanded] = useState(defaultExpanded);
@@ -281,22 +284,25 @@ const ProjectItem = memo(
           return;
         }
         event.preventDefault();
-        clearMessagesCache(queryClient, conversationId);
-        queryClient.invalidateQueries([QueryKeys.messages]);
-        /** `navigate()` defers search-param updates; ChatRoute then sees a
-         *  project-scoped draft against an unscoped `/c/new` and wipes it.
-         *  Commit `?projectId` in the same turn, the same way the landing chip does. */
-        if (location.pathname === `/c/${Constants.NEW_CONVO}`) {
-          const nextParams = new URLSearchParams(searchParams);
-          nextParams.set('projectId', project._id);
-          setSearchParams(nextParams, { replace: true, flushSync: true });
-        } else {
-          navigate(projectChatPath);
-        }
-        newConversation({ template: { chatProjectId: project._id } });
-        toggleNav();
+        run(() => {
+          clearMessagesCache(queryClient, conversationId);
+          queryClient.invalidateQueries([QueryKeys.messages]);
+          /** `navigate()` defers search-param updates; ChatRoute then sees a
+           *  project-scoped draft against an unscoped `/c/new` and wipes it.
+           *  Commit `?projectId` in the same turn, the same way the landing chip does. */
+          if (location.pathname === `/c/${Constants.NEW_CONVO}`) {
+            const nextParams = new URLSearchParams(searchParams);
+            nextParams.set('projectId', project._id);
+            setSearchParams(nextParams, { replace: true, flushSync: true });
+          } else {
+            navigate(projectChatPath);
+          }
+          newConversation({ template: { chatProjectId: project._id } });
+          toggleNav();
+        });
       },
       [
+        run,
         conversationId,
         location.pathname,
         navigate,
