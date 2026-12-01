@@ -7,7 +7,7 @@ import type {
   AdminConnection,
   Connection,
 } from 'librechat-data-provider';
-import type { Connections, Subscriptions } from '@librechat/data-schemas';
+import type { Connections, Subscriptions, Watches } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { TokenHooks, TokenStore } from './provider';
 import type { EventsConfigSource } from './settings';
@@ -240,18 +240,21 @@ export function createTokenUpkeep(deps: TokenUpkeepDeps): TokenUpkeep {
  * webhook posts to the connection's own address at the receiver, on `DOMAIN_SERVER`.
  */
 export function createTokenStore(deps: {
-  connections: Pick<Connections, 'held' | 'hooked' | 'tokens' | 'lease' | 'settled'>;
+  connections: Pick<Connections, 'held' | 'hooked' | 'tokens' | 'lease' | 'extend' | 'settled'>;
   subscriptions: Pick<Subscriptions, 'listening'>;
+  watches: Pick<Watches, 'labels'>;
   env: Readonly<Record<string, string | undefined>>;
 }): TokenStore {
   const origin = (deps.env.DOMAIN_SERVER || 'http://localhost:3080').replace(/\/+$/, '');
   return {
     held: (id) => deps.connections.held(id),
-    hooked: (id, hooks) => deps.connections.hooked(id, hooks),
+    hooked: (id, hooks, lease) => deps.connections.hooked(id, hooks, lease),
     tokens: (limit) => deps.connections.tokens(limit),
     wanted: (connection) => deps.subscriptions.listening(connection),
+    watched: (connection) => deps.watches.labels(connection),
     lease: (id, ask) => deps.connections.lease(id, ask),
-    settled: (id) => deps.connections.settled(id),
+    extend: (id, lease) => deps.connections.extend(id, lease),
+    settled: (id, lease) => deps.connections.settled(id, lease),
     ingress: (id) => `${origin}/api/agents/events/in/github/${id}`,
   };
 }

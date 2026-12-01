@@ -345,8 +345,8 @@ export interface Renewal {
 export interface TokenStore {
   /** A token connection with its token, secret and webhooks; `null` when none has that id. */
   held(id: string): Promise<HeldToken | null>;
-  /** Saves a token connection's webhooks as a reconcile left them. */
-  hooked(id: string, hooks: StoredHook[]): Promise<boolean>;
+  /** Saves a token connection's webhooks as a reconcile left them, while `lease` is held. */
+  hooked(id: string, hooks: StoredHook[], lease: string): Promise<boolean>;
   /** Active token connections, the ones reconciled longest ago first, at most `limit`. */
   tokens(limit: number): Promise<Connection[]>;
   /** What the enabled subscriptions on a connection listen for, where, and whether they watch. */
@@ -354,15 +354,22 @@ export interface TokenStore {
     connection: Connection,
   ): Promise<Array<Pick<Subscription, 'events' | 'filters' | 'watch'>>>;
   /**
-   * Takes the connection's reconcile lease: `true` for the one pass that may run now. A pass that
-   * does not get it marks the connection to be reconciled again by the holder.
+   * The labels of the watches on a connection that have not ended, such as `owner/repo#123`:
+   * their repositories keep their webhooks whatever the filters say now.
    */
-  lease(id: string, ask?: boolean): Promise<boolean>;
+  watched(connection: Connection): Promise<string[]>;
+  /**
+   * Takes the connection's reconcile lease: the holder's token, or `null` when another holds it.
+   * One that does not get it marks the connection to be reconciled again, unless `ask` is false.
+   */
+  lease(id: string, ask?: boolean): Promise<string | null>;
+  /** Extends a lease still held, before each change at the provider: `false` once it is lost. */
+  extend(id: string, lease: string): Promise<boolean>;
   /**
    * Gives the lease back once a pass's webhooks are saved: `true` when another pass asked for one
    * meanwhile, which the holder then runs before letting go.
    */
-  settled(id: string): Promise<boolean>;
+  settled(id: string, lease: string): Promise<boolean>;
   /** Where a token connection's webhooks post: its own address at the receiver. */
   ingress(id: string): string;
 }

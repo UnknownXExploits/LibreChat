@@ -117,18 +117,26 @@ describe('a GitHub token connection', () => {
 
   it('lets one reconcile hold its lease, and asks the holder to run again for one that waited', async () => {
     const connection = await added();
-    await expect(connections.lease(connection.id)).resolves.toBe(true);
-    await expect(connections.lease(connection.id)).resolves.toBe(false);
+    const first = await connections.lease(connection.id);
+    expect(first).toEqual(expect.any(String));
+    await expect(connections.lease(connection.id)).resolves.toBeNull();
+    await expect(connections.extend(connection.id, first as string)).resolves.toBe(true);
     // Asked again while it ran: the holder keeps the lease for one more pass.
-    await expect(connections.settled(connection.id)).resolves.toBe(true);
-    await expect(connections.settled(connection.id)).resolves.toBe(false);
-    await expect(connections.lease(connection.id)).resolves.toBe(true);
-    // A lease left by a pass that stopped is taken over once it lapses.
+    await expect(connections.settled(connection.id, first as string)).resolves.toBe(true);
+    await expect(connections.settled(connection.id, first as string)).resolves.toBe(false);
+    const second = await connections.lease(connection.id);
+    expect(second).toEqual(expect.any(String));
+    // A lease left by a pass that stopped is taken over once it lapses, and the old holder is
+    // fenced out: it can neither extend it nor record webhooks under it.
     await Row.collection.updateOne(
       { id: connection.id },
       { $set: { hooksLease: new Date(Date.now() - 10 * 60 * 1000) } },
     );
-    await expect(connections.lease(connection.id)).resolves.toBe(true);
+    const third = await connections.lease(connection.id);
+    expect(third).toEqual(expect.any(String));
+    await expect(connections.extend(connection.id, second as string)).resolves.toBe(false);
+    await expect(connections.hooked(connection.id, [], second as string)).resolves.toBe(false);
+    await expect(connections.hooked(connection.id, [], third as string)).resolves.toBe(true);
   });
 
   it('is adopted as personal: the migration reads its kind', async () => {

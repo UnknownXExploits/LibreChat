@@ -91,15 +91,20 @@ function store(
   subscriptions: Array<{ events: string[]; repositories?: string[]; watch?: boolean }>,
   url = 'https://chat.example.com',
 ) {
-  const saved: { hooks: StoredHook[]; leased: boolean; again: boolean } = {
-    hooks: [],
-    leased: false,
-    again: false,
-  };
+  const saved: {
+    hooks: StoredHook[];
+    leased: boolean;
+    again: boolean;
+    token: string | null;
+    watched: string[];
+    lost: boolean;
+  } = { hooks: [], leased: false, again: false, token: null, watched: [], lost: false };
+  let issued = 0;
   const tokens: TokenStore = {
     held: async (id) =>
       id === ID ? { connection, token: TOKEN, secret: SECRET, hooks: saved.hooks } : null,
-    hooked: async (_id, hooks) => {
+    hooked: async (_id, hooks, lease) => {
+      if (lease !== saved.token) return false;
       saved.hooks = hooks;
       return true;
     },
@@ -111,20 +116,25 @@ function store(
         ...(repositories && { filters: { repositories } }),
       })),
     ingress: (id) => `${url}/api/agents/events/in/github/${id}`,
+    watched: async () => saved.watched,
     lease: async (_id, ask = true) => {
       if (saved.leased) {
         if (ask) saved.again = true;
-        return false;
+        return null;
       }
       saved.leased = true;
-      return true;
+      saved.token = `lease-${++issued}`;
+      return saved.token;
     },
-    settled: async () => {
+    extend: async (_id, lease) => !saved.lost && lease === saved.token,
+    settled: async (_id, lease) => {
+      if (lease !== saved.token) return false;
       if (saved.again) {
         saved.again = false;
         return true;
       }
       saved.leased = false;
+      saved.token = null;
       return false;
     },
   };
@@ -202,6 +212,36 @@ describe('reconciling a token connection webhooks', () => {
     await open(github, moved.tokens).reconcile(ID);
     expect(github.calls.filter((call) => call.method === 'PATCH')).toHaveLength(1);
     expect(github.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+  });
+
+  it('keeps the webhook a live watch needs after the filters move elsewhere', async () => {
+    const github = fakeGitHub();
+    const subs = [
+      { events: ['github.check_suite.completed'], repositories: ['octo/widgets'], watch: true },
+    ];
+    const { tokens, saved } = store(subs);
+    const hooks = open(github, tokens);
+    await hooks.reconcile(ID);
+    saved.watched = ['Octo/Widgets#42'];
+    subs[0].repositories = ['octo/gears'];
+    await hooks.reconcile(ID);
+    expect(saved.hooks.map((hook) => hook.target).sort()).toEqual(['octo/gears', 'octo/widgets']);
+    expect(github.hooks.get('octo/widgets')).toHaveLength(1);
+    // Once the watch ends, its repository's webhook goes.
+    saved.watched = [];
+    await hooks.reconcile(ID);
+    expect(github.hooks.get('octo/widgets')).toEqual([]);
+  });
+
+  it('stops changing webhooks the moment its lease is lost, and records nothing', async () => {
+    const github = fakeGitHub();
+    const { tokens, saved } = store([
+      { events: ['github.check_suite.completed'], repositories: ['octo/widgets', 'octo/gears'] },
+    ]);
+    saved.lost = true;
+    await expect(open(github, tokens).reconcile(ID)).resolves.toBe(false);
+    expect(github.calls.filter((call) => call.method !== 'GET')).toEqual([]);
+    expect(saved.hooks).toEqual([]);
   });
 
   it('waits for a pass under way before clearing, and says so when it never ends', async () => {

@@ -63,6 +63,37 @@ export function wantedHooks(
   return new Map([...wanted].map(([target, events]) => [target, [...events].sort()]));
 }
 
+/** What a pass that lost its lease throws, to stop before its next change. */
+class LostLease extends Error {}
+
+/** A watched item's repository, from its label such as `owner/repo#123`; `null` otherwise. */
+function watchedRepository(label: string): string | null {
+  const [repo] = label.split('#');
+  const read = readTarget(repo);
+  return read?.name == null ? null : repo.toLowerCase();
+}
+
+/**
+ * The webhooks a connection's subscriptions need, with every repository a live watch follows:
+ * a watch keeps receiving whatever its subscription's filters say now, so its repository keeps
+ * a webhook delivering everything a watch can receive until the watch ends.
+ */
+export function withWatched(
+  wanted: Map<string, string[]>,
+  labels: readonly string[],
+): Map<string, string[]> {
+  const next = new Map(wanted);
+  for (const label of labels) {
+    const repo = watchedRepository(label);
+    if (repo == null) continue;
+    const owner = repo.split('/')[0];
+    // An organization's webhook already delivers for every repository of it.
+    if (next.has(owner) && WATCHED.every((event) => next.get(owner)?.includes(event))) continue;
+    next.set(repo, [...new Set([...(next.get(repo) ?? []), ...WATCHED])].sort());
+  }
+  return next;
+}
+
 const same = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && [...a].sort().every((value, index) => value === [...b].sort()[index]);
 
@@ -156,37 +187,53 @@ export function gitHubTokenHooks(
    * passes never write over each other's webhook ids.
    */
   async function reconcile(id: string): Promise<boolean> {
-    if (!(await store.lease(id))) {
+    const lease = await store.lease(id);
+    if (lease == null) {
       return true;
     }
     let ok = true;
     let again = true;
     try {
       while (again) {
-        ok = await pass(id);
-        again = await store.settled(id);
+        ok = await pass(id, lease);
+        again = await store.settled(id, lease);
       }
     } catch (error) {
-      await store.settled(id).catch(() => undefined);
+      if (error instanceof LostLease) return false;
+      await store.settled(id, lease).catch(() => undefined);
       throw error;
     }
     return ok;
   }
 
-  async function pass(id: string): Promise<boolean> {
+  /**
+   * One pass under `lease`. It extends the lease before each change it asks GitHub for, and
+   * stops as soon as the lease is lost: a pass that ran past it never changes or records a
+   * webhook another holder, or a removal, has taken over.
+   */
+  async function pass(id: string, lease: string): Promise<boolean> {
     const held = await store.held(id);
     if (held == null || held.connection.status !== 'active') {
       return true;
     }
-    const wanted = wantedHooks(await store.wanted(held.connection));
+    const [subscriptions, watched] = await Promise.all([
+      store.wanted(held.connection),
+      store.watched(held.connection),
+    ]);
+    const wanted = withWatched(wantedHooks(subscriptions), watched);
     const spec = { url: store.ingress(id), secret: held.secret };
     const stored = new Map(held.hooks.map((hook) => [hook.target, hook]));
+    const fence = async () => {
+      if (!(await store.extend(id, lease))) throw new LostLease();
+    };
     const next: StoredHook[] = [];
     for (const [target, events] of wanted) {
+      await fence();
       next.push(await place(held.token, target, events, stored.get(target), spec));
     }
     for (const hook of held.hooks) {
       if (wanted.has(hook.target) || hook.id == null) continue;
+      await fence();
       const removed = await ask(() => client.remove(held.token, hook.target, hook.id as number));
       // Kept to be removed on a later pass when GitHub could not be asked; dropped otherwise,
       // since a token that may not remove it cannot be made to.
@@ -194,7 +241,7 @@ export function gitHubTokenHooks(
         next.push({ ...hook, status: 'failed', error: removed.error });
       }
     }
-    await store.hooked(id, next);
+    if (!(await store.hooked(id, next, lease))) throw new LostLease();
     return next.every((hook) => hook.status === 'active');
   }
 
@@ -227,12 +274,12 @@ export function gitHubTokenHooks(
 
   async function clear(id: string): Promise<'cleared' | 'left' | 'busy'> {
     // Held, never handed back: the record is removed next, and a lease it leaves lapses.
-    let held = false;
-    for (let tries = 0; !held && tries < WAITS; tries++) {
+    let held: string | null = null;
+    for (let tries = 0; held == null && tries < WAITS; tries++) {
       held = await store.lease(id, false);
-      if (!held) await sleep(1000);
+      if (held == null) await sleep(1000);
     }
-    if (!held) return 'busy';
+    if (held == null) return 'busy';
     const found = await store.held(id);
     if (found == null) return 'cleared';
     let left = false;

@@ -41,7 +41,7 @@ const receive = createIngressHandler({
     fetch: createProxyAwareFetch(),
     secrets: connections.secrets,
     credentials: connections,
-    tokens: createTokenStore({ connections, subscriptions, env: process.env }),
+    tokens: createTokenStore({ connections, subscriptions, watches, env: process.env }),
   }),
 });
 

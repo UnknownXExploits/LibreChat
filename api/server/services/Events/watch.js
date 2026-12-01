@@ -27,6 +27,7 @@ module.exports = createWatchToolHost({
     tokens: createTokenStore({
       connections: createConnections(mongoose),
       subscriptions: createSubscriptions(mongoose),
+      watches: createWatches(mongoose),
       env: process.env,
     }),
   }),

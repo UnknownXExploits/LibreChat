@@ -58,6 +58,8 @@ export type ConnectionRecord = Connection & {
   hooksLease?: Date;
   /** Set by a pass that found the lease taken, so its holder reconciles once more. */
   hooksAgain?: boolean;
+  /** Who holds the lease: a token the holder fences every write and release with. */
+  hooksLeaseBy?: string;
 };
 
 /**
@@ -181,6 +183,7 @@ export function createAgentEventConnectionModel(
       hooksAt: Date,
       hooksLease: Date,
       hooksAgain: Boolean,
+      hooksLeaseBy: String,
     },
     { timestamps: true },
   );

@@ -1,5 +1,9 @@
 const mongoose = require('mongoose');
-const { createConnections, createSubscriptions } = require('@librechat/data-schemas');
+const {
+  createWatches,
+  createConnections,
+  createSubscriptions,
+} = require('@librechat/data-schemas');
 const {
   isLeader,
   createRenewer,
@@ -23,6 +27,7 @@ module.exports = createRenewer({
     tokens: createTokenStore({
       connections,
       subscriptions: createSubscriptions(mongoose),
+      watches: createWatches(mongoose),
       env: process.env,
     }),
   }),

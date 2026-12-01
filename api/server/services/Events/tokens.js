@@ -1,5 +1,9 @@
 const mongoose = require('mongoose');
-const { createConnections, createSubscriptions } = require('@librechat/data-schemas');
+const {
+  createWatches,
+  createConnections,
+  createSubscriptions,
+} = require('@librechat/data-schemas');
 const {
   createProviders,
   createTokenStore,
@@ -15,6 +19,7 @@ const providers = createProviders({
   tokens: createTokenStore({
     connections,
     subscriptions: createSubscriptions(mongoose),
+    watches: createWatches(mongoose),
     env: process.env,
   }),
 });
