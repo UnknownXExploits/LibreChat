@@ -160,11 +160,7 @@ export default function MessageRow({
           (hasParallelContent || isEditing) && 'w-full',
           !hasParallelContent &&
             isUserSide &&
-            cn(
-              'ms-auto items-end',
-              NAV_CLEARANCE.pad,
-              !isEditing && 'w-fit max-w-[90%] sm:max-w-[85%]',
-            ),
+            cn('ms-auto items-end', !isEditing && 'w-fit max-w-[90%] sm:max-w-[85%]'),
           !hasParallelContent && !isUserSide && !isEditing && 'flex-1',
         )}
       >
@@ -208,7 +204,7 @@ export default function MessageRow({
           {hasFiles && message != null && (
             <div
               data-testid="message-attachments"
-              className="flex max-w-full flex-col items-end gap-3 pb-2"
+              className={cn('flex max-w-full flex-col items-end gap-3 pb-2', NAV_CLEARANCE.pad)}
             >
               {renderFiles(message)}
             </div>
@@ -231,7 +227,7 @@ export default function MessageRow({
               {children}
             </div>
           )}
-          <div className={cn('w-full', isUserSide && 'flex justify-end')}>
+          <div className={cn('w-full', isUserSide && ['flex justify-end', NAV_CLEARANCE.pad])}>
             <RowReachProvider reach={reach}>{footer}</RowReachProvider>
           </div>
         </div>
