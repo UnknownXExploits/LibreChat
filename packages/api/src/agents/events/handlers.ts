@@ -192,6 +192,13 @@ function activityOf(
         status: run.status,
         ...(run.error != null && CODE.test(run.error) && { reason: run.error }),
         ...(run.conversationId && { conversationId: run.conversationId }),
+        // How posting its answer back went: the run's after-the-run step, shown with it.
+        ...(run.reply != null && {
+          reply: {
+            status: run.reply.state,
+            ...(run.reply.code != null && CODE.test(run.reply.code) && { code: run.reply.code }),
+          },
+        }),
       },
     }),
   };
