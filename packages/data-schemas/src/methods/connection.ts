@@ -774,17 +774,25 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
 
   async function settled(id: string, token: string): Promise<boolean> {
     return runAsSystem(async () => {
-      // Asked again meanwhile: the holder keeps the lease and runs once more.
-      const again = await Model.updateOne(
-        { id, kind: 'github_token', hooksLeaseBy: token, hooksAgain: true },
-        { $set: { hooksAgain: false, hooksLease: new Date() } },
-      );
-      if (again.modifiedCount === 1) return true;
-      await Model.updateOne(
-        { id, kind: 'github_token', hooksLeaseBy: token },
-        { $unset: { hooksLease: 1, hooksLeaseBy: 1 } },
-      );
-      return false;
+      // A rerun can be asked for between any two of these writes, so each applies only in the
+      // state it was made for, and the holder tries again until one does.
+      for (;;) {
+        // Asked again meanwhile: the holder keeps the lease and runs once more.
+        const again = await Model.updateOne(
+          { id, kind: 'github_token', hooksLeaseBy: token, hooksAgain: true },
+          { $set: { hooksAgain: false, hooksLease: new Date() } },
+        );
+        if (again.modifiedCount === 1) return true;
+        // Let go only while no rerun is pending.
+        const released = await Model.updateOne(
+          { id, kind: 'github_token', hooksLeaseBy: token, hooksAgain: { $ne: true } },
+          { $unset: { hooksLease: 1, hooksLeaseBy: 1 } },
+        );
+        if (released.modifiedCount === 1) return false;
+        // Neither applied: the lease is another's now, or a rerun was asked for just now.
+        const held = await Model.exists({ id, kind: 'github_token', hooksLeaseBy: token });
+        if (held == null) return false;
+      }
     });
   }
 

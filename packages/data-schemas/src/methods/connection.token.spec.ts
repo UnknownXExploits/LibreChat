@@ -139,6 +139,17 @@ describe('a GitHub token connection', () => {
     await expect(connections.hooked(connection.id, [], third as string)).resolves.toBe(true);
   });
 
+  it('keeps the lease for a rerun asked for while it was being given back', async () => {
+    const connection = await added();
+    const lease = (await connections.lease(connection.id)) as string;
+    // A save arrives as the holder settles: it finds the lease held and asks for a rerun.
+    await expect(connections.lease(connection.id)).resolves.toBeNull();
+    await expect(connections.settled(connection.id, lease)).resolves.toBe(true);
+    // No rerun pending now: the lease is let go, and a later pass takes it.
+    await expect(connections.settled(connection.id, lease)).resolves.toBe(false);
+    await expect(connections.lease(connection.id)).resolves.toEqual(expect.any(String));
+  });
+
   it('is adopted as personal: the migration reads its kind', async () => {
     const connection = await added();
     const [unowned] = await connections.unowned([connection.resourceId as string]);
