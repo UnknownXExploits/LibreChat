@@ -575,12 +575,14 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       const allowed = await Promise.all(listed.map((found) => usable(found, req.user)));
       const connections: ConnectionChoice[] = listed
         .filter((_, i) => allowed[i])
-        .map(({ id, provider, account, status }) => ({
+        .map(({ id, provider, account, status, kind, name }) => ({
           id,
           provider,
-          account: account.name,
+          // A token connection is shown by the name its owner gave it, where they gave one.
+          account: kind === 'github_token' ? (name ?? account.name) : account.name,
           status,
           shape: SUBSCRIPTION_SHAPES[provider],
+          ...(kind != null && { kind }),
         }));
       res.json({ connections });
     }),

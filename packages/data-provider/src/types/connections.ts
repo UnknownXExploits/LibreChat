@@ -187,6 +187,8 @@ export interface ConnectionAccess {
 export interface ConnectionChoice {
   id: string;
   provider: ConnectionProvider;
+  /** Its kind, where the provider has more than one, such as a GitHub token connection. */
+  kind?: ConnectionKind;
   /** The provider-side account the app is installed on, by name. */
   account: string;
   status: ConnectionStatus;
