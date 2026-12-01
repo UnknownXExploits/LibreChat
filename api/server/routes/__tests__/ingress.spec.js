@@ -72,13 +72,14 @@ describe('agent event ingress route', () => {
       .send('{"type":"invoice.paid"}');
     expect(addressed.status).toBe(401);
     expect(addressed.body).toEqual({ code: 'signature' });
-    // GitHub takes addressed deliveries for its token connections, but only once it is set up.
+    // GitHub takes addressed deliveries for its token connections whether or not new ones are
+    // offered, so existing ones keep working; an address that is no connection id names nothing.
     const unset = await request(app)
       .post('/api/agents/events/in/github/conn_not-an-id')
       .set('content-type', 'application/json')
       .send('{"action":"submitted"}');
-    expect(unset.status).toBe(503);
-    expect(unset.body).toEqual({ code: 'unconfigured' });
+    expect(unset.status).toBe(401);
+    expect(unset.body).toEqual({ code: 'signature' });
     getAppConfig.mockResolvedValue({
       endpoints: {
         agents: { events: { enabled: true, connections: { kinds: ['github_token'] } } },
