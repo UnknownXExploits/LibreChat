@@ -41,15 +41,14 @@ export function resolveGitHub(config: Partial<EventConfig>, env: Env): GitHubSet
   const github = config.github;
   const tokens = (config.connections?.kinds ?? DEFAULT_CONNECTION_KINDS).includes('github_token');
   if (github == null) {
-    // Token connections need no app: each signs its own webhooks with a secret of its own.
-    return tokens
-      ? {
-          accessTtlMs: ACCESS_TTL_MS,
-          host: DEFAULT_GITHUB_HOST,
-          timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
-          tokens,
-        }
-      : null;
+    // Token connections need no app: each signs its own webhooks with a secret of its own. They
+    // keep working when the kind is taken off the list; only new ones are refused (`tokens`).
+    return {
+      accessTtlMs: ACCESS_TTL_MS,
+      host: DEFAULT_GITHUB_HOST,
+      timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
+      tokens,
+    };
   }
   const id = resolveTokenReference(github.appId, env);
   const key = resolveTokenReference(github.privateKey, env);

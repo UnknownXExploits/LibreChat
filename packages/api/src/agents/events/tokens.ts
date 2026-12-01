@@ -234,7 +234,7 @@ export function createTokenUpkeep(deps: TokenUpkeepDeps): TokenUpkeep {
  * webhook posts to the connection's own address at the receiver, on `DOMAIN_SERVER`.
  */
 export function createTokenStore(deps: {
-  connections: Pick<Connections, 'held' | 'hooked' | 'tokens'>;
+  connections: Pick<Connections, 'held' | 'hooked' | 'tokens' | 'lease' | 'settled'>;
   subscriptions: Pick<Subscriptions, 'listening'>;
   env: Readonly<Record<string, string | undefined>>;
 }): TokenStore {
@@ -244,6 +244,8 @@ export function createTokenStore(deps: {
     hooked: (id, hooks) => deps.connections.hooked(id, hooks),
     tokens: (limit) => deps.connections.tokens(limit),
     wanted: (connection) => deps.subscriptions.listening(connection),
+    lease: (id) => deps.connections.lease(id),
+    settled: (id) => deps.connections.settled(id),
     ingress: (id) => `${origin}/api/agents/events/in/github/${id}`,
   };
 }

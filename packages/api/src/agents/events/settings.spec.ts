@@ -68,7 +68,8 @@ describe('eventSettings', () => {
     expect(eventSettings({ enabled: true }, env)).toEqual({
       limits: LIMITS,
       maxBodyBytes: MAX_BODY_BYTES,
-      github: null,
+      // With no app, GitHub still serves token connections; new ones are not offered.
+      github: { accessTtlMs: 300_000, host: 'github.com', timeoutMs: 10_000, tokens: false },
       // Webhook sources hold their own secrets, so their block resolves with events on.
       webhook: { toleranceMs: 300_000, maxBodyBytes: 262_144, maxSources: 50 },
       linear: null,
@@ -116,8 +117,14 @@ describe('eventSettings', () => {
     });
   });
 
-  it('resolves no app, only token connections, where the deployment lists the token kind', () => {
-    expect(eventSettings({ enabled: true }, env)?.github).toBeNull();
+  it('resolves no app, only token connections, offered where the deployment lists the kind', () => {
+    // Taking the kind off the list keeps existing token connections working.
+    expect(eventSettings({ enabled: true }, env)?.github).toEqual({
+      accessTtlMs: 300_000,
+      host: 'github.com',
+      timeoutMs: 10_000,
+      tokens: false,
+    });
     expect(
       eventSettings({ enabled: true, connections: { kinds: ['github_token'] } }, env)?.github,
     ).toEqual({ accessTtlMs: 300_000, host: 'github.com', timeoutMs: 10_000, tokens: true });

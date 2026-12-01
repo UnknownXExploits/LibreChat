@@ -4,6 +4,7 @@ import type { StoredHook } from '@librechat/data-schemas';
 import type { Refusal, Renewal, Renewing, TokenHooks, TokenStore } from '../provider';
 import type { ListedHook, TokenClient } from './token';
 import { readTarget } from './token';
+import { entries } from './catalog';
 import { GitHubError } from './app';
 
 /** The prefix every GitHub event type the catalog lists carries. */
@@ -36,13 +37,22 @@ export function eventsOf(types: readonly string[]): string[] {
   return [...events];
 }
 
-/** Each target a connection's subscriptions need a webhook on, with the events it must send. */
+/** Every GitHub event a watched pull request can send its conversation, as a webhook names it. */
+const WATCHED = eventsOf(Object.keys(entries));
+
+/**
+ * Each target a connection's subscriptions need a webhook on, with the events it must send. A
+ * subscription that lets its agent follow pull requests needs every event a watch can receive,
+ * whatever it listens for itself: a watched pull request's conversation takes them all.
+ */
 export function wantedHooks(
-  subscriptions: ReadonlyArray<Pick<Subscription, 'events' | 'filters'>>,
+  subscriptions: ReadonlyArray<Pick<Subscription, 'events' | 'filters' | 'watch'>>,
 ): Map<string, string[]> {
   const wanted = new Map<string, Set<string>>();
   for (const subscription of subscriptions) {
-    const events = eventsOf(subscription.events);
+    const events = subscription.watch
+      ? [...new Set([...eventsOf(subscription.events), ...WATCHED])]
+      : eventsOf(subscription.events);
     if (events.length === 0) continue;
     for (const target of targetsOf(subscription.filters)) {
       const held = wanted.get(target) ?? new Set<string>();
@@ -125,7 +135,8 @@ export function gitHubTokenHooks(
     const found = ours(listed.value, stored, spec.url);
     if (found) {
       // Asked to match every time it is found by address alone: its secret may be an old one.
-      if (!same(found.events, events) || stored?.id !== found.id) {
+      // Also when it posts elsewhere: the deployment's address changed since it was made.
+      if (!same(found.events, events) || stored?.id !== found.id || found.url !== spec.url) {
         const updated = await ask(() =>
           client.update(token, target, found.id, { ...spec, events }),
         );
@@ -138,7 +149,30 @@ export function gitHubTokenHooks(
     return { target, id: made.value, events, status: 'active' };
   }
 
+  /**
+   * One pass at a time per connection, across replicas: a pass that cannot take the lease asks
+   * the one holding it to run again, so a change it was started for is never lost, and two
+   * passes never write over each other's webhook ids.
+   */
   async function reconcile(id: string): Promise<boolean> {
+    if (!(await store.lease(id))) {
+      return true;
+    }
+    let ok = true;
+    let again = true;
+    try {
+      while (again) {
+        ok = await pass(id);
+        again = await store.settled(id);
+      }
+    } catch (error) {
+      await store.settled(id).catch(() => undefined);
+      throw error;
+    }
+    return ok;
+  }
+
+  async function pass(id: string): Promise<boolean> {
     const held = await store.held(id);
     if (held == null || held.connection.status !== 'active') {
       return true;

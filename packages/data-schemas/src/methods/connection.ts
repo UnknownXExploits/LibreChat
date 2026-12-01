@@ -190,6 +190,13 @@ export type Connections = {
   /** The webhooks of the caller's token connections among `ids`, by connection id. */
   hooks: (ids: string[]) => Promise<Map<string, ConnectionHook[]>>;
   /**
+   * Takes a token connection's reconcile lease, held at most five minutes: `true` for the one
+   * caller that holds it. One that finds it held marks the connection to be reconciled again.
+   */
+  lease: (id: string) => Promise<boolean>;
+  /** Gives the lease back: `true` when a pass asked for another meanwhile, keeping the lease. */
+  settled: (id: string) => Promise<boolean>;
+  /**
    * Claims a connection's adoption: true for the one caller that marks it, false when it was
    * marked already. Only the claimant writes its first grants, so a slower replica can never
    * write them over a share narrowed since.
@@ -344,6 +351,9 @@ const shown = (hook: StoredHook): ConnectionHook => ({
 });
 
 const found = (row: ConnectionRecord | null): Connection | null => (row == null ? null : view(row));
+
+/** How long a pass holds a token connection's reconcile lease before another may take it. */
+const HOOKS_LEASE_MS = 5 * 60 * 1000;
 
 /** How long a replica's claim on adopting a connection holds before another may take it. */
 const ADOPTION_LEASE_MS = 5 * 60 * 1000;
@@ -722,6 +732,39 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     return rows.map(view);
   }
 
+  async function lease(id: string): Promise<boolean> {
+    const now = new Date();
+    return runAsSystem(async () => {
+      const taken = await Model.updateOne(
+        {
+          id,
+          kind: 'github_token',
+          $or: [
+            { hooksLease: { $exists: false } },
+            { hooksLease: { $lt: new Date(now.getTime() - HOOKS_LEASE_MS) } },
+          ],
+        },
+        { $set: { hooksLease: now, hooksAgain: false } },
+      );
+      if (taken.modifiedCount === 1) return true;
+      await Model.updateOne({ id, kind: 'github_token' }, { $set: { hooksAgain: true } });
+      return false;
+    });
+  }
+
+  async function settled(id: string): Promise<boolean> {
+    return runAsSystem(async () => {
+      // Asked again meanwhile: the holder keeps the lease and runs once more.
+      const again = await Model.updateOne(
+        { id, kind: 'github_token', hooksAgain: true },
+        { $set: { hooksAgain: false, hooksLease: new Date() } },
+      );
+      if (again.modifiedCount === 1) return true;
+      await Model.updateOne({ id, kind: 'github_token' }, { $unset: { hooksLease: 1 } });
+      return false;
+    });
+  }
+
   async function hooks(ids: string[]): Promise<Map<string, ConnectionHook[]>> {
     const held = new Map<string, ConnectionHook[]>();
     if (ids.length === 0) return held;
@@ -876,6 +919,8 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     hooked,
     tokens,
     hooks,
+    lease,
+    settled,
     grant,
     credentials,
     renew,

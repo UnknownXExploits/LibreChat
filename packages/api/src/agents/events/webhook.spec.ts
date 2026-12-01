@@ -376,8 +376,8 @@ describe('a delivery to a webhook source', () => {
     const secret = mint();
     const hooks = await source(secret);
     const result = await createReceive(deps())(on(), 'github', signed(hooks.id, secret));
-    // GitHub is not set up here, and once it is, a source's address is no token connection.
-    expect(result).toEqual({ status: 503, body: { code: 'unconfigured' } });
+    // GitHub takes addresses for its token connections only: a source's names no secret of its.
+    expect(result).toEqual({ status: 401, body: { code: 'signature' } });
   });
 
   it('arrives over HTTP at the address the route gives a source', async () => {

@@ -22,9 +22,9 @@ import type { ConnectionSharing } from '~/agents/events/sharing';
 import type { Install, Reply } from '~/agents/events/provider';
 import type { PullRequestFetch } from '~/pulls/shared';
 import type { ServerRequest } from '~/types/http';
+import { allowsKind, eventSettings } from '~/agents/events/settings';
 import { createProviders } from '~/agents/events/providers';
 import { ProviderError } from '~/agents/events/provider';
-import { eventSettings } from '~/agents/events/settings';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createAdminAuditEmitter } from './audit';
 
@@ -223,6 +223,12 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
   }
 
   /** The events config as this request sees it, resolved against the environment. */
+  /** Whether the deployment lets an install of this provider's app be made now. */
+  async function allowed(provider: string): Promise<boolean> {
+    const events = (await deps.getAppConfig())?.endpoints?.agents?.events;
+    return allowsKind(events, provider === 'linear' ? 'linear_app' : 'github_app');
+  }
+
   async function resolve(): Promise<EventSettings | null> {
     return eventSettings((await deps.getAppConfig())?.endpoints?.agents?.events, env);
   }
@@ -387,6 +393,9 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
     if (flow == null || ready == null) {
       return refuse(res, 409, ConnectionError.unconfigured, 'Agent events are not configured');
     }
+    if (!(await allowed(flow.name))) {
+      return refuse(res, 403, ConnectionError.kind, 'This kind of connection is not allowed');
+    }
     const { setup, key } = ready;
     const claims: InstallState = {
       sub: req.user!.id,
@@ -415,6 +424,9 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
     const callback = flow?.callback?.(sent) ?? null;
     if (flow == null || callback == null || typeof state !== 'string') {
       return refuse(res, 400, ConnectionError.invalid, 'Invalid installation, state or code');
+    }
+    if (!(await allowed(flow.name))) {
+      return refuse(res, 403, ConnectionError.kind, 'This kind of connection is not allowed');
     }
     const ready = settings(flow, await resolve());
     if (ready == null) {

@@ -349,8 +349,20 @@ export interface TokenStore {
   hooked(id: string, hooks: StoredHook[]): Promise<boolean>;
   /** Active token connections, the ones reconciled longest ago first, at most `limit`. */
   tokens(limit: number): Promise<Connection[]>;
-  /** What the enabled subscriptions on a connection listen for, and where. */
-  wanted(connection: Connection): Promise<Array<Pick<Subscription, 'events' | 'filters'>>>;
+  /** What the enabled subscriptions on a connection listen for, where, and whether they watch. */
+  wanted(
+    connection: Connection,
+  ): Promise<Array<Pick<Subscription, 'events' | 'filters' | 'watch'>>>;
+  /**
+   * Takes the connection's reconcile lease: `true` for the one pass that may run now. A pass that
+   * does not get it marks the connection to be reconciled again by the holder.
+   */
+  lease(id: string): Promise<boolean>;
+  /**
+   * Gives the lease back once a pass's webhooks are saved: `true` when another pass asked for one
+   * meanwhile, which the holder then runs before letting go.
+   */
+  settled(id: string): Promise<boolean>;
   /** Where a token connection's webhooks post: its own address at the receiver. */
   ingress(id: string): string;
 }

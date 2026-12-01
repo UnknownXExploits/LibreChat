@@ -1,4 +1,5 @@
-import { SUBSCRIPTION_RULES_DEFAULT } from 'librechat-data-provider';
+import { SUBSCRIPTION_RULES_DEFAULT, DEFAULT_CONNECTION_KINDS } from 'librechat-data-provider';
+import type { ConnectionKind } from 'librechat-data-provider';
 import type { EventConfig, Env } from './provider';
 import type { Resolved } from './providers';
 import type { Limits } from './occurrence';
@@ -49,6 +50,17 @@ export interface EventSettings extends Resolved {
  * are off, which they are unless `enabled` is true. The config holds only the names of the
  * variables; the values are read here and go no further than the returned object.
  */
+/**
+ * Whether the deployment lets a connection of this kind be made now. A connection of a kind
+ * taken off the list keeps working; only new ones are refused.
+ */
+export function allowsKind(
+  config: Partial<EventConfig> | null | undefined,
+  kind: ConnectionKind,
+): boolean {
+  return (config?.connections?.kinds ?? DEFAULT_CONNECTION_KINDS).includes(kind);
+}
+
 export function eventSettings(
   config: Partial<EventConfig> | null | undefined,
   env: Env,

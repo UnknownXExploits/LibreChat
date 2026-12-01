@@ -54,6 +54,10 @@ export type ConnectionRecord = Connection & {
   hooks?: StoredHook[];
   /** When a token connection's webhooks were last reconciled; the oldest go first. */
   hooksAt?: Date;
+  /** When a pass took the connection's reconcile lease; one older than the lease is taken over. */
+  hooksLease?: Date;
+  /** Set by a pass that found the lease taken, so its holder reconciles once more. */
+  hooksAgain?: boolean;
 };
 
 /**
@@ -175,6 +179,8 @@ export function createAgentEventConnectionModel(
         default: undefined,
       },
       hooksAt: Date,
+      hooksLease: Date,
+      hooksAgain: Boolean,
     },
     { timestamps: true },
   );

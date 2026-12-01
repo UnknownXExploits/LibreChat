@@ -115,6 +115,22 @@ describe('a GitHub token connection', () => {
     expect(shown.has(second.id)).toBe(false);
   });
 
+  it('lets one reconcile hold its lease, and asks the holder to run again for one that waited', async () => {
+    const connection = await added();
+    await expect(connections.lease(connection.id)).resolves.toBe(true);
+    await expect(connections.lease(connection.id)).resolves.toBe(false);
+    // Asked again while it ran: the holder keeps the lease for one more pass.
+    await expect(connections.settled(connection.id)).resolves.toBe(true);
+    await expect(connections.settled(connection.id)).resolves.toBe(false);
+    await expect(connections.lease(connection.id)).resolves.toBe(true);
+    // A lease left by a pass that stopped is taken over once it lapses.
+    await Row.collection.updateOne(
+      { id: connection.id },
+      { $set: { hooksLease: new Date(Date.now() - 10 * 60 * 1000) } },
+    );
+    await expect(connections.lease(connection.id)).resolves.toBe(true);
+  });
+
   it('is adopted as personal: the migration reads its kind', async () => {
     const connection = await added();
     const [unowned] = await connections.unowned([connection.resourceId as string]);

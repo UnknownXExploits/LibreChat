@@ -1109,6 +1109,8 @@ describe('a GitHub token connection', () => {
           tokens: connections.tokens,
           wanted: subscriptions.listening,
           ingress: (id) => `https://chat.example.com/api/agents/events/in/github/${id}`,
+          lease: connections.lease,
+          settled: connections.settled,
         },
       }),
     });
