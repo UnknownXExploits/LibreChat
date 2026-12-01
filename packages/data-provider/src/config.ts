@@ -39,6 +39,7 @@ import {
   eReasoningResponseKeySchema,
 } from './schemas';
 import { runGrantResourceBindingSchema } from './types/runGrant';
+import { connectionKinds } from './types/connections';
 import { partialWithoutDefaults } from './zod';
 
 export const tenantIdSchema = z
@@ -2680,6 +2681,14 @@ export const agentsEndpointSchema = baseEndpointSchema
           connections: z
             .object({
               accessTtlSeconds: z.number().int().min(0).max(3600).optional(),
+              /** Which kinds of connection may be made: `github_app` and `linear_app` (an
+               *  install of the deployment's app), `webhook` (a webhook source) and
+               *  `github_token` (a GitHub account's own token, whose repository and organization
+               *  webhooks the deployment creates and keeps in line with its subscriptions on
+               *  each `renew` pass). Default `[github_app, linear_app, webhook]`: token
+               *  connections are off until listed. A connection of a kind taken off the list
+               *  keeps working; only new ones of that kind are refused. */
+              kinds: z.array(z.enum(connectionKinds)).optional(),
             })
             .optional(),
         })

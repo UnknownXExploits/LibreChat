@@ -53,10 +53,17 @@ export const DEFAULT_SUBSCRIPTION_ACTORS: SubscriptionActors = 'write';
  * is gone or the owner may not run it. `connection_not_found`: no connection of the caller's
  * tenant by that id. `subscription_placeholder`: the instructions place a text field, which
  * its author outside the deployment would then be writing (`refusedPlaceholders`).
+ * `subscription_repositories`: a subscription on a token connection names no repository as
+ * `owner/name` or `owner/*`, so there is nowhere to make its webhook. `subscription_hooks`:
+ * the connection's token may not manage the webhooks of a repository or organization it names.
+ * `connection_unavailable`: the connection's provider could not be asked; try again.
  */
 export type SubscriptionCode =
   | 'subscription_invalid'
   | 'subscription_placeholder'
+  | 'subscription_repositories'
+  | 'subscription_hooks'
+  | 'connection_unavailable'
   | 'subscription_not_found'
   | 'subscription_conflict'
   | 'agent_unavailable'
@@ -66,6 +73,9 @@ export type SubscriptionCode =
 const statuses: Record<SubscriptionCode, number> = {
   subscription_invalid: 400,
   subscription_placeholder: 400,
+  subscription_repositories: 400,
+  subscription_hooks: 403,
+  connection_unavailable: 503,
   subscription_not_found: 404,
   subscription_conflict: 409,
   agent_unavailable: 403,
@@ -107,6 +117,27 @@ export interface SubscriptionHandlersDeps {
    * not given away. Absent, every connection of the tenant is usable, as before sharing.
    */
   usable?: (connection: Connection, user: IUser) => Promise<boolean>;
+  /**
+   * Connections that are someone's own token, whose webhooks the deployment makes for their
+   * subscriptions. Absent, a subscription on one is saved with no check and no webhook is made
+   * until the next reconcile pass.
+   */
+  tokens?: TokenUpkeep;
+}
+
+/** What saving a subscription on a token connection asks of its webhooks. */
+export interface TokenUpkeep {
+  /**
+   * Whether webhooks for these filters can be made with the connection's token: `ok`, no
+   * repository to make one on (`repositories`), not allowed (`forbidden`), or GitHub could not
+   * be asked (`unavailable`).
+   */
+  check: (
+    connection: Connection,
+    filters: Subscription['filters'] | null | undefined,
+  ) => Promise<'ok' | 'repositories' | 'forbidden' | 'unavailable'>;
+  /** Brings a connection's webhooks in line with its subscriptions now, without waiting. */
+  changed: (connection: string) => void;
 }
 
 export interface SubscriptionHandlers {
@@ -319,6 +350,18 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
     return found;
   };
 
+  /** Refuses filters a token connection could make no webhook for, before anything is saved. */
+  const hookable = async (
+    target: Connection,
+    filters: Subscription['filters'] | null | undefined,
+  ): Promise<void> => {
+    if (target.kind !== 'github_token' || deps.tokens == null) return;
+    const answer = await deps.tokens.check(target, filters);
+    if (answer === 'repositories') throw new Refusal('subscription_repositories');
+    if (answer === 'forbidden') throw new Refusal('subscription_hooks');
+    if (answer === 'unavailable') throw new Refusal('connection_unavailable');
+  };
+
   /** The most conditions one subscription may hold, as the deployment now sets it. */
   const rules = async (): Promise<number> =>
     (await deps.bounds?.())?.rules ?? SUBSCRIPTION_RULES_DEFAULT;
@@ -412,6 +455,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       events(input.events, target);
       fits(input, target);
       if (input.when != null) conditions(input.when, input.events, await rules());
+      await hookable(target, input.filters);
       const actors =
         input.actors ?? preferred(target, deps.actors?.(req.user) ?? DEFAULT_SUBSCRIPTION_ACTORS);
       const group = input.group ?? grouping(target);
@@ -420,6 +464,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         actors,
         ...(group != null && { group }),
       });
+      if (target.kind === 'github_token') deps.tokens?.changed(target.id);
       res.status(201).json(subscription);
     }),
 
@@ -444,6 +489,10 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         if (when != null && (patch.when !== undefined || patch.events != null)) {
           conditions(when, patch.events ?? current.events, await rules());
         }
+        // Where its webhooks go is held to the filters as they will stand.
+        if (patch.filters !== undefined || patch.events != null) {
+          await hookable(target, patch.filters === undefined ? current.filters : patch.filters);
+        }
       }
       if (!stopping) await agent(current.agentId, req.user);
       const written = await deps.subscriptions.update(
@@ -456,6 +505,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         throw new Refusal(
           written.error.code === 'conflict' ? 'subscription_conflict' : 'subscription_not_found',
         );
+      deps.tokens?.changed(current.connection);
       res.json(written.value);
     }),
 
@@ -472,6 +522,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
             getSafeErrorMetadata(error),
           ),
         );
+      deps.tokens?.changed(current.connection);
       res.status(204).end();
     }),
 

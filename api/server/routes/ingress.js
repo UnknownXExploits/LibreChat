@@ -6,7 +6,12 @@ const {
   createConnections,
   createSubscriptions,
 } = require('@librechat/data-schemas');
-const { createProviders, createIngressHandler, createProxyAwareFetch } = require('@librechat/api');
+const {
+  createProviders,
+  createTokenStore,
+  createIngressHandler,
+  createProxyAwareFetch,
+} = require('@librechat/api');
 const { enqueueAgentTrigger } = require('~/server/services/Agents/triggers');
 const { getAppConfig } = require('~/server/services/Config/app');
 
@@ -36,6 +41,7 @@ const receive = createIngressHandler({
     fetch: createProxyAwareFetch(),
     secrets: connections.secrets,
     credentials: connections,
+    tokens: createTokenStore({ connections, subscriptions, env: process.env }),
   }),
 });
 

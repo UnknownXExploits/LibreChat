@@ -35,7 +35,8 @@ export interface AdminConnectionDeps {
    * The caller's tenant's connections; the store never reads or writes another tenant's. An
    * install whose provider hands back tokens (Linear) is bound with them in one write.
    */
-  connections: Pick<Connections, 'bind' | 'get' | 'list' | 'mark' | 'remove'>;
+  connections: Pick<Connections, 'bind' | 'get' | 'list' | 'mark' | 'remove'> &
+    Partial<Pick<Connections, 'hooks'>>;
   /** The deployment's configuration, read per request so a reload applies. */
   getAppConfig: () => Promise<EventsConfigSource | null | undefined>;
   /**
@@ -62,6 +63,11 @@ export interface AdminConnectionDeps {
    * owner. Absent, every connection is listed, as before sharing.
    */
   sharing?: Pick<ConnectionSharing, 'describe' | 'welcome' | 'forget'>;
+  /**
+   * Deletes the webhooks a token connection made before it is removed: once its record is
+   * gone, nothing knows to. Absent, they stay at GitHub and fail until their owner deletes them.
+   */
+  clear?: (connection: Pick<Connection, 'id' | 'kind'>) => Promise<void>;
 }
 
 /** Where a provider posts its app's deliveries, below the deployment's public origin. */
@@ -107,6 +113,8 @@ function view(connection: Connection): AdminConnection {
     account: { id: connection.account.id, name: connection.account.name },
     status: connection.status,
     createdBy: connection.createdBy,
+    ...(connection.kind != null && { kind: connection.kind }),
+    ...(connection.name != null && { name: connection.name }),
   };
 }
 
@@ -345,14 +353,26 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
         ...(callback != null && { callback }),
       };
     });
+    // A token connection's webhooks, read in one query for every one listed.
+    const tokens = found.filter((connection) => connection.kind === 'github_token');
+    const hooks =
+      tokens.length > 0 && connections.hooks
+        ? await connections.hooks(tokens.map((connection) => connection.id))
+        : null;
     const body: AdminConnections = {
       connections: found.map((connection, i) => {
         const entry = shared?.[i];
-        return entry ? { ...view(connection), access: entry } : view(connection);
+        const held = hooks?.get(connection.id);
+        return {
+          ...view(connection),
+          ...(entry && { access: entry }),
+          ...(held && { hooks: held }),
+        };
       }),
       ingress: ingress(fallback?.name ?? 'github'),
       configured: providers[0]?.configured ?? false,
       providers,
+      tokens: events?.github?.tokens === true,
     };
     return res.status(200).json(body);
   });
@@ -526,6 +546,7 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
     if (connection == null) {
       return res;
     }
+    await deps.clear?.(connection);
     const done = await audited(
       req,
       res,

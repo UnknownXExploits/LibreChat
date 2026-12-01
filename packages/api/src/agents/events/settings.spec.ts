@@ -50,7 +50,7 @@ describe('eventSettings', () => {
     };
     expect(
       eventSettings({ enabled: true, github: { ...github, ...client } }, withClient)?.github?.app
-        .client,
+        ?.client,
     ).toEqual({ id: 'Iv23.client', secret: 'cs' });
     // Deliveries are verified without the client; only binding needs it.
     const partial = eventSettings(
@@ -110,7 +110,21 @@ describe('eventSettings', () => {
       app: { id: '123456', key: PEM.trim(), host: 'github.com', timeoutMs: 10_000 },
       secret: 'whsec-example-0123456789abcdef',
       accessTtlMs: 300_000,
+      host: 'github.com',
+      timeoutMs: 10_000,
+      tokens: false,
     });
+  });
+
+  it('resolves no app, only token connections, where the deployment lists the token kind', () => {
+    expect(eventSettings({ enabled: true }, env)?.github).toBeNull();
+    expect(
+      eventSettings({ enabled: true, connections: { kinds: ['github_token'] } }, env)?.github,
+    ).toEqual({ accessTtlMs: 300_000, host: 'github.com', timeoutMs: 10_000, tokens: true });
+    expect(
+      eventSettings({ enabled: true, github, connections: { kinds: ['github_token'] } }, env)
+        ?.github?.tokens,
+    ).toBe(true);
   });
 
   it.each([
@@ -161,8 +175,8 @@ describe('eventSettings', () => {
       { enabled: true, github },
       { ...env, GITHUB_APP_PRIVATE_KEY: escaped },
     );
-    expect(settings?.github?.app.key).toBe(PEM.trim());
-    if (settings?.github == null) {
+    expect(settings?.github?.app?.key).toBe(PEM.trim());
+    if (settings?.github?.app == null) {
       throw new Error('expected a resolved app');
     }
     let token = '';

@@ -6,8 +6,13 @@ import {
   webhookSecretSchema,
   connectionNameSchema,
 } from 'librechat-data-provider';
-import type { Connection, ConnectionStatus } from 'librechat-data-provider';
-import type { ConnectionRecord, SealedSecret, StoredCredentials } from '~/models/connection';
+import type { ConnectionStatus, ConnectionHook, Connection } from 'librechat-data-provider';
+import type {
+  StoredCredentials,
+  ConnectionRecord,
+  SealedSecret,
+  StoredHook,
+} from '~/models/connection';
 import { getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createAgentEventConnectionModel } from '~/models/connection';
@@ -62,6 +67,29 @@ export interface Listed {
 export interface Held {
   connection: Connection;
   secrets: string[];
+}
+
+/**
+ * A GitHub account's own token to add as a connection: the account it belongs to as GitHub
+ * names it, the token, the secret its webhooks are signed with, and the user adding it.
+ */
+export interface TokenDraft {
+  account: { id: string; name: string };
+  /** Stored encrypted, never read back but by the trusted caller that asks GitHub with it. */
+  token: string;
+  /** The secret every webhook the connection's subscriptions need is signed with. */
+  secret: string;
+  name?: string;
+  createdBy: string;
+}
+
+/** A token connection with its token in the clear and its webhooks. For trusted callers only. */
+export interface HeldToken {
+  connection: Connection;
+  token: string;
+  /** The secret its webhooks are signed with, which a webhook is made or changed to carry. */
+  secret: string;
+  hooks: StoredHook[];
 }
 
 /** `taken`: the install is already bound somewhere the caller cannot see. */
@@ -138,7 +166,29 @@ export type Connections = {
    */
   unowned: (
     resourceIds?: string[],
-  ) => Promise<Array<{ resourceId: string; createdBy: string; tenantId?: string }>>;
+  ) => Promise<
+    Array<{ resourceId: string; createdBy: string; tenantId?: string; kind?: Connection['kind'] }>
+  >;
+  /**
+   * Adds a GitHub account's own token to the caller's side as a connection of kind
+   * `github_token`. Like a source, it stands in both of an install's places itself and is
+   * addressed by its own id; its token and its webhooks' secret are stored encrypted.
+   */
+  token: (draft: TokenDraft) => Promise<Connection>;
+  /**
+   * The token connection an id names, with its token and webhooks, whichever tenant holds it;
+   * `null` when no token connection has that id. For the trusted callers that ask GitHub with it.
+   */
+  held: (id: string) => Promise<HeldToken | null>;
+  /** Saves a token connection's webhooks as a reconcile left them, and when. */
+  hooked: (id: string, hooks: StoredHook[]) => Promise<boolean>;
+  /**
+   * Every tenant's active token connections, the ones reconciled longest ago first, at most
+   * `limit`: for the pass that keeps their webhooks in line with their subscriptions.
+   */
+  tokens: (limit: number) => Promise<Connection[]>;
+  /** The webhooks of the caller's token connections among `ids`, by connection id. */
+  hooks: (ids: string[]) => Promise<Map<string, ConnectionHook[]>>;
   /**
    * Claims a connection's adoption: true for the one caller that marks it, false when it was
    * marked already. Only the claimant writes its first grants, so a slower replica can never
@@ -281,8 +331,17 @@ function view(row: ConnectionRecord): Connection {
     status: row.status,
     createdBy: row.createdBy,
     resourceId: String((row as ConnectionRecord & { _id: unknown })._id),
+    ...(row.kind != null && { kind: row.kind }),
   };
 }
+
+/** A stored webhook as a list shows it: never its id at GitHub, and never a secret. */
+const shown = (hook: StoredHook): ConnectionHook => ({
+  target: hook.target,
+  events: [...(hook.events ?? [])],
+  status: hook.status,
+  ...(hook.error != null && { error: hook.error }),
+});
 
 const found = (row: ConnectionRecord | null): Connection | null => (row == null ? null : view(row));
 
@@ -348,13 +407,19 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
         ...unclaimed(),
         ...(resourceIds && { _id: { $in: resourceIds } }),
       };
-      const rows = await Model.find(filter, { _id: 1, createdBy: 1, tenantId: 1 }).lean<
-        Array<{ _id: unknown; createdBy: string; tenantId?: string | null }>
+      const rows = await Model.find(filter, { _id: 1, createdBy: 1, tenantId: 1, kind: 1 }).lean<
+        Array<{
+          _id: unknown;
+          createdBy: string;
+          tenantId?: string | null;
+          kind?: Connection['kind'];
+        }>
       >();
       return rows.map((row) => ({
         resourceId: String(row._id),
         createdBy: row.createdBy,
         ...(row.tenantId != null && { tenantId: row.tenantId }),
+        ...(row.kind != null && { kind: row.kind }),
       }));
     });
   }
@@ -576,8 +641,11 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
   }
 
   async function secrets(id: string): Promise<Held | null> {
+    // A webhook source, or a token connection, whose webhooks are signed with its own secret.
     const row = await runAsSystem(async () =>
-      Model.findOne({ id, provider: 'webhook' }).select('+secrets').lean<ConnectionRecord>(),
+      Model.findOne({ id, $or: [{ provider: 'webhook' }, { kind: 'github_token' }] })
+        .select('+secrets')
+        .lean<ConnectionRecord>(),
     );
     if (row == null) {
       return null;
@@ -586,6 +654,83 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
       connection: view(row),
       secrets: (row.secrets ?? []).map((sealed) => decryptV3(sealed.value)),
     };
+  }
+
+  async function token(draft: TokenDraft): Promise<Connection> {
+    if (getTenantId() === SYSTEM_TENANT_ID) {
+      throw new Error('Adding a token connection requires a tenant scope');
+    }
+    const name = draft.name == null ? undefined : connectionNameSchema.parse(draft.name);
+    if (draft.secret.length < 16 || draft.token.length === 0) {
+      throw new Error('A token connection needs its token and a secret of at least 16 characters');
+    }
+    const id = `conn_${randomUUID()}`;
+    await indexed();
+    const doc = await Model.create({
+      id,
+      provider: 'github',
+      kind: 'github_token',
+      installation: id,
+      account: { id: draft.account.id, name: draft.account.name },
+      ...(name != null && { name }),
+      status: 'active',
+      createdBy: draft.createdBy,
+      // GitHub signs with any secret string, not a `whsec_` one; it is sealed all the same.
+      secrets: [{ value: encryptV3(draft.secret), createdAt: new Date() }],
+      token: encryptV3(draft.token),
+    });
+    return view(doc.toObject());
+  }
+
+  async function held(id: string): Promise<HeldToken | null> {
+    const row = await runAsSystem(async () =>
+      Model.findOne({ id, kind: 'github_token' })
+        .select('+token +secrets')
+        .lean<ConnectionRecord>(),
+    );
+    const latest = row?.secrets?.[row.secrets.length - 1];
+    if (row?.token == null || latest == null) {
+      return null;
+    }
+    return {
+      connection: view(row),
+      token: decryptV3(row.token),
+      secret: decryptV3(latest.value),
+      hooks: row.hooks ?? [],
+    };
+  }
+
+  async function hooked(id: string, hooks: StoredHook[]): Promise<boolean> {
+    const { matchedCount } = await runAsSystem(async () =>
+      Model.updateOne(
+        { id, kind: 'github_token' },
+        { $set: { hooks, hooksAt: new Date() } },
+        { runValidators: true },
+      ),
+    );
+    return matchedCount === 1;
+  }
+
+  async function tokens(limit: number): Promise<Connection[]> {
+    if (limit < 1) return [];
+    const rows = await runAsSystem(async () =>
+      Model.find({ kind: 'github_token', status: 'active' })
+        .sort({ hooksAt: 1 })
+        .limit(limit)
+        .lean<ConnectionRecord[]>(),
+    );
+    return rows.map(view);
+  }
+
+  async function hooks(ids: string[]): Promise<Map<string, ConnectionHook[]>> {
+    const held = new Map<string, ConnectionHook[]>();
+    if (ids.length === 0) return held;
+    const rows = await Model.find(
+      { id: { $in: ids }, kind: 'github_token', ...mine() },
+      { id: 1, hooks: 1 },
+    ).lean<Array<Pick<ConnectionRecord, 'id' | 'hooks'>>>();
+    for (const row of rows) held.set(row.id, (row.hooks ?? []).map(shown));
+    return held;
   }
 
   async function grant(id: string, credentials: HeldCredentials): Promise<boolean> {
@@ -726,6 +871,11 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     rotate,
     retire,
     secrets,
+    token,
+    held,
+    hooked,
+    tokens,
+    hooks,
     grant,
     credentials,
     renew,

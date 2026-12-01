@@ -1,21 +1,30 @@
 const mongoose = require('mongoose');
-const { createConnections } = require('@librechat/data-schemas');
+const { createConnections, createSubscriptions } = require('@librechat/data-schemas');
 const {
   isLeader,
-  createProviders,
   createRenewer,
+  createProviders,
+  createTokenStore,
   createProxyAwareFetch,
 } = require('@librechat/api');
 const { getAppConfig } = require('~/server/services/Config/app');
 
+const connections = createConnections(mongoose);
+
 // Thin wiring over the TypeScript implementation in packages/api: the job that keeps the
-// tokens of installs that act as an app current. The server starts it and stops it on shutdown.
+// tokens of installs that act as an app current, and token connections' webhooks in line with
+// their subscriptions. The server starts it and stops it on shutdown.
 module.exports = createRenewer({
   getAppConfig,
   env: process.env,
   providers: createProviders({
     fetch: createProxyAwareFetch(),
-    credentials: createConnections(mongoose),
+    credentials: connections,
+    tokens: createTokenStore({
+      connections,
+      subscriptions: createSubscriptions(mongoose),
+      env: process.env,
+    }),
   }),
   leads: isLeader,
 });

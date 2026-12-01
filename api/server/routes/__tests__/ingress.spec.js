@@ -63,7 +63,7 @@ describe('agent event ingress route', () => {
     }
   });
 
-  it("takes a webhook source's delivery at its own address, and no other provider's", async () => {
+  it("takes a webhook source's or a GitHub token connection's delivery at its own address", async () => {
     getAppConfig.mockResolvedValue({ endpoints: { agents: { events: { enabled: true } } } });
     // An address that cannot be a connection id is refused without a lookup, as a bad signature.
     const addressed = await request(app)
@@ -72,12 +72,24 @@ describe('agent event ingress route', () => {
       .send('{"type":"invoice.paid"}');
     expect(addressed.status).toBe(401);
     expect(addressed.body).toEqual({ code: 'signature' });
+    // GitHub takes addressed deliveries for its token connections, but only once it is set up.
+    const unset = await request(app)
+      .post('/api/agents/events/in/github/conn_not-an-id')
+      .set('content-type', 'application/json')
+      .send('{"action":"submitted"}');
+    expect(unset.status).toBe(503);
+    expect(unset.body).toEqual({ code: 'unconfigured' });
+    getAppConfig.mockResolvedValue({
+      endpoints: {
+        agents: { events: { enabled: true, connections: { kinds: ['github_token'] } } },
+      },
+    });
     const github = await request(app)
       .post('/api/agents/events/in/github/conn_not-an-id')
       .set('content-type', 'application/json')
       .send('{"action":"submitted"}');
-    expect(github.status).toBe(404);
-    expect(github.body).toEqual({ code: 'not_found' });
+    expect(github.status).toBe(401);
+    expect(github.body).toEqual({ code: 'signature' });
   });
 
   it('takes only POST', async () => {

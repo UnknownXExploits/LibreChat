@@ -1,11 +1,16 @@
 import { Schema } from 'mongoose';
 import {
+  connectionKinds,
   connectionStatuses,
   connectionProviders,
   WEBHOOK_SECRETS_MAX,
   CONNECTION_NAME_MAX_LENGTH,
 } from 'librechat-data-provider';
-import type { Connection } from 'librechat-data-provider';
+import type {
+  ConnectionHookStatus,
+  ConnectionHookError,
+  Connection,
+} from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
 
@@ -43,7 +48,25 @@ export type ConnectionRecord = Connection & {
   /** When a replica claimed its adoption; a claim older than the lease is taken over. */
   adoptingAt?: Date;
   credentials?: StoredCredentials;
+  /** A token connection's token, encrypted. Never selected unless asked for, never returned. */
+  token?: string;
+  /** A token connection's webhooks, as its last reconcile left them. */
+  hooks?: StoredHook[];
+  /** When a token connection's webhooks were last reconciled; the oldest go first. */
+  hooksAt?: Date;
 };
+
+/**
+ * One of a token connection's webhooks as stored: where it is (`owner/name`, or an
+ * organization's login), GitHub's id for it once made, the events it delivers, and how it stands.
+ */
+export interface StoredHook {
+  target: string;
+  id?: number;
+  events: string[];
+  status: ConnectionHookStatus;
+  error?: ConnectionHookError;
+}
 
 /**
  * The tokens an install that acts as an app holds, such as a Linear workspace's: the access and
@@ -85,6 +108,7 @@ export function createAgentEventConnectionModel(
       id: { type: String, required: true },
       tenantId: String,
       provider: { type: String, enum: connectionProviders, required: true },
+      kind: { type: String, enum: connectionKinds },
       installation: { type: String, required: true },
       account: {
         id: { type: String, required: true },
@@ -131,6 +155,26 @@ export function createAgentEventConnectionModel(
         select: false,
         default: undefined,
       },
+      token: { type: String, select: false },
+      hooks: {
+        type: [
+          new Schema<StoredHook>(
+            {
+              target: { type: String, required: true },
+              id: Number,
+              events: { type: [String], default: undefined },
+              status: { type: String, enum: ['active', 'pending', 'failed'], required: true },
+              error: {
+                type: String,
+                enum: ['forbidden', 'missing', 'credential', 'limited', 'unavailable'],
+              },
+            },
+            { _id: false },
+          ),
+        ],
+        default: undefined,
+      },
+      hooksAt: Date,
     },
     { timestamps: true },
   );
@@ -154,6 +198,8 @@ export function createAgentEventConnectionModel(
     { provider: 1, 'credentials.retryAt': 1 },
     { partialFilterExpression: { 'credentials.lostAt': { $exists: true } } },
   );
+  // Token connections by when their webhooks were last reconciled, for the pass that keeps them.
+  schema.index({ kind: 1, hooksAt: 1 }, { partialFilterExpression: { kind: 'github_token' } });
   applyTenantIsolation(schema);
   return mongoose.model<ConnectionRecord>('AgentEventConnection', schema);
 }

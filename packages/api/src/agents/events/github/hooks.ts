@@ -1,0 +1,236 @@
+import { logger } from '@librechat/data-schemas';
+import type { ConnectionHookError, Subscription } from 'librechat-data-provider';
+import type { StoredHook } from '@librechat/data-schemas';
+import type { Refusal, Renewal, Renewing, TokenHooks, TokenStore } from '../provider';
+import type { ListedHook, TokenClient } from './token';
+import { readTarget } from './token';
+import { GitHubError } from './app';
+
+/** The prefix every GitHub event type the catalog lists carries. */
+const PREFIX = 'github.';
+
+/**
+ * Where a subscription on a token connection needs webhooks: each repository entry of its
+ * repository filter as `owner/name`, and each `owner/*` entry as that owner's organization. A
+ * numeric id names no webhook and is left out. Lower-cased: GitHub compares names without case.
+ */
+export function targetsOf(filters: Subscription['filters']): string[] {
+  const targets = new Set<string>();
+  for (const entry of filters?.repositories ?? []) {
+    const target = entry.endsWith('/*') ? entry.slice(0, -2) : entry;
+    const read = readTarget(target);
+    if (read == null || (read.name == null && !entry.endsWith('/*'))) continue;
+    targets.add(target.toLowerCase());
+  }
+  return [...targets];
+}
+
+/** The GitHub events, as a webhook names them, that a subscription's event types arrive as. */
+export function eventsOf(types: readonly string[]): string[] {
+  const events = new Set<string>();
+  for (const type of types) {
+    if (!type.startsWith(PREFIX)) continue;
+    const [name] = type.slice(PREFIX.length).split('.');
+    if (name) events.add(name);
+  }
+  return [...events];
+}
+
+/** Each target a connection's subscriptions need a webhook on, with the events it must send. */
+export function wantedHooks(
+  subscriptions: ReadonlyArray<Pick<Subscription, 'events' | 'filters'>>,
+): Map<string, string[]> {
+  const wanted = new Map<string, Set<string>>();
+  for (const subscription of subscriptions) {
+    const events = eventsOf(subscription.events);
+    if (events.length === 0) continue;
+    for (const target of targetsOf(subscription.filters)) {
+      const held = wanted.get(target) ?? new Set<string>();
+      for (const event of events) held.add(event);
+      wanted.set(target, held);
+    }
+  }
+  return new Map([...wanted].map(([target, events]) => [target, [...events].sort()]));
+}
+
+const same = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && [...a].sort().every((value, index) => value === [...b].sort()[index]);
+
+/** A refusal as a webhook's error; an authorization code is no refusal a token can get. */
+function errorOf(code: Refusal): ConnectionHookError {
+  if (code === 'code') return 'credential';
+  return code;
+}
+
+/** What asking GitHub about one target ended in: its value, its refusal, or an outage. */
+type Asked<T> = { ok: true; value: T } | { ok: false; error: ConnectionHookError };
+
+async function ask<T>(
+  call: () => Promise<{ ok: true; value: T } | { ok: false; error: { code: Refusal } }>,
+): Promise<Asked<T>> {
+  try {
+    const reply = await call();
+    return reply.ok ? reply : { ok: false, error: errorOf(reply.error.code) };
+  } catch (error) {
+    if (!(error instanceof GitHubError)) throw error;
+    logger.warn('[events] GitHub could not be asked about a token connection webhook', {
+      code: error.code,
+      ...(error.status != null && { status: error.status }),
+    });
+    return { ok: false, error: 'unavailable' };
+  }
+}
+
+/**
+ * A token connection's webhooks kept in line with its subscriptions: one webhook on each
+ * repository or organization a subscription filters for, delivering the events every
+ * subscription there listens for, posting to the connection's own address and signed with its
+ * secret. A webhook no subscription needs any more is deleted.
+ *
+ * Reconciling is idempotent: a webhook is found again by the id stored for it, or by its address
+ * when that is lost, so one deleted at GitHub is made again and none is made twice. What GitHub
+ * refused is stored with its reason and asked again on the next pass; an outage keeps what was
+ * known. Nothing here logs a token, a secret or a response body.
+ */
+export function gitHubTokenHooks(
+  client: TokenClient,
+  store: TokenStore,
+): TokenHooks & {
+  renew: (renewing: Renewing) => Promise<Renewal>;
+} {
+  /** The webhook GitHub holds for this connection on a target: by its stored id, else its URL. */
+  function ours(listed: ListedHook[], stored: StoredHook | undefined, url: string) {
+    return (
+      (stored?.id != null && listed.find((hook) => hook.id === stored.id)) ||
+      listed.find((hook) => hook.url === url)
+    );
+  }
+
+  async function place(
+    token: string,
+    target: string,
+    events: string[],
+    stored: StoredHook | undefined,
+    spec: { url: string; secret: string },
+  ): Promise<StoredHook> {
+    const failed = (error: ConnectionHookError): StoredHook => ({
+      target,
+      ...(stored?.id != null && { id: stored.id }),
+      events,
+      status: 'failed',
+      error,
+    });
+    const listed = await ask(() => client.hooks(token, target));
+    if (!listed.ok) return failed(listed.error);
+    const found = ours(listed.value, stored, spec.url);
+    if (found) {
+      // Asked to match every time it is found by address alone: its secret may be an old one.
+      if (!same(found.events, events) || stored?.id !== found.id) {
+        const updated = await ask(() =>
+          client.update(token, target, found.id, { ...spec, events }),
+        );
+        if (!updated.ok) return failed(updated.error);
+      }
+      return { target, id: found.id, events, status: 'active' };
+    }
+    const made = await ask(() => client.create(token, target, { ...spec, events }));
+    if (!made.ok) return failed(made.error);
+    return { target, id: made.value, events, status: 'active' };
+  }
+
+  async function reconcile(id: string): Promise<boolean> {
+    const held = await store.held(id);
+    if (held == null || held.connection.status !== 'active') {
+      return true;
+    }
+    const wanted = wantedHooks(await store.wanted(held.connection));
+    const spec = { url: store.ingress(id), secret: held.secret };
+    const stored = new Map(held.hooks.map((hook) => [hook.target, hook]));
+    const next: StoredHook[] = [];
+    for (const [target, events] of wanted) {
+      next.push(await place(held.token, target, events, stored.get(target), spec));
+    }
+    for (const hook of held.hooks) {
+      if (wanted.has(hook.target) || hook.id == null) continue;
+      const removed = await ask(() => client.remove(held.token, hook.target, hook.id as number));
+      // Kept to be removed on a later pass when GitHub could not be asked; dropped otherwise,
+      // since a token that may not remove it cannot be made to.
+      if (!removed.ok && (removed.error === 'unavailable' || removed.error === 'limited')) {
+        next.push({ ...hook, status: 'failed', error: removed.error });
+      }
+    }
+    await store.hooked(id, next);
+    return next.every((hook) => hook.status === 'active');
+  }
+
+  async function check(
+    id: string,
+    targets: readonly string[],
+  ): Promise<'ok' | Refusal | 'unavailable'> {
+    const held = await store.held(id);
+    if (held == null) return 'missing';
+    for (const target of targets) {
+      const read = readTarget(target);
+      if (read == null) return 'missing';
+      if (read.name != null) {
+        const repo = await ask(() => client.repository(held.token, target));
+        if (!repo.ok) return repo.error === 'unavailable' ? 'unavailable' : toRefusal(repo.error);
+        if (!repo.value.admin) return 'forbidden';
+        continue;
+      }
+      // An organization's webhooks can be listed only by who may manage them.
+      const listed = await ask(() => client.hooks(held.token, target));
+      if (!listed.ok) {
+        return listed.error === 'unavailable' ? 'unavailable' : toRefusal(listed.error);
+      }
+    }
+    return 'ok';
+  }
+
+  async function clear(id: string): Promise<boolean> {
+    const held = await store.held(id);
+    if (held == null) return true;
+    let cleared = true;
+    for (const hook of held.hooks) {
+      if (hook.id == null) continue;
+      const removed = await ask(() => client.remove(held.token, hook.target, hook.id as number));
+      if (!removed.ok) cleared = false;
+    }
+    return cleared;
+  }
+
+  async function renew(renewing: Renewing): Promise<Renewal> {
+    const done: Renewal = { renewed: 0, failed: 0 };
+    for (const connection of await store.tokens(renewing.limit)) {
+      if (!(await renewing.leads())) break;
+      try {
+        if (await reconcile(connection.id)) done.renewed += 1;
+        else done.failed += 1;
+      } catch (error) {
+        done.failed += 1;
+        logger.error('[events] a token connection webhooks pass failed', {
+          error: error instanceof Error ? error.name : 'unknown',
+        });
+      }
+    }
+    return done;
+  }
+
+  return {
+    async account(token) {
+      const reply = await client.account(token);
+      return reply.ok
+        ? { ok: true, value: { id: reply.value.id, name: reply.value.login } }
+        : reply;
+    },
+    targets: targetsOf,
+    check,
+    reconcile,
+    clear,
+    renew,
+  };
+}
+
+function toRefusal(error: Exclude<ConnectionHookError, 'unavailable'>): Refusal {
+  return error;
+}

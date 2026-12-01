@@ -495,6 +495,7 @@ describe('listing, suspending and removing', () => {
           ingress: 'https://chat.example.com/api/agents/events/in/linear',
         },
       ],
+      tokens: false,
     });
     res = await request(build()).get('/connections').set('x-tenant', STRANGER);
     expect(res.body.connections).toEqual([

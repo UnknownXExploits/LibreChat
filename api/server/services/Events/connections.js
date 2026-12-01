@@ -24,4 +24,6 @@ module.exports = createAdminConnectionHandlers({
     forget: (connection) => require('./sharing').forget(connection),
     describe: (connections, user) => require('./sharing').describe(connections, user),
   },
+  // A token connection's webhooks go with it.
+  clear: (connection) => require('./tokens').clear(connection),
 });
