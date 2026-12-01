@@ -23,6 +23,7 @@ import {
   CHAT_RUNS,
   eventErrorLabel,
   reasonLabels,
+  replyLabel,
   actorLabels,
   eventLabels,
   grantLabels,
@@ -213,6 +214,11 @@ export default function EventCard({
           )}
         </p>
       )}
+      {subscription.after?.some((action) => action.kind === 'reply') === true && (
+        <p data-testid="event-reply-summary" className="text-text-secondary mt-1 text-xs">
+          {localize('com_ui_events_reply_summary')}
+        </p>
+      )}
       <LastRun id={subscription.id} />
       {subscription.suspended != null && (
         <p className="text-text-secondary mt-1 text-xs">
@@ -341,6 +347,7 @@ function LastRun({ id }: { id: string }) {
         )}
       </p>
       {reason != null && <p>{localize(reason)}</p>}
+      {run.reply != null && <p data-testid="event-last-reply">{localize(replyLabel(run.reply))}</p>}
     </div>
   );
 }

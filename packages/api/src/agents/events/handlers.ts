@@ -17,6 +17,7 @@ import type {
   SubscriptionActors,
   SubscriptionWindow,
   SubscriptionGroup,
+  SubscriptionAction,
   SubscriptionWhen,
   ConnectionChoice,
   SubscriptionRun,
@@ -158,6 +159,12 @@ function shown(run: Awaited<ReturnType<TriggerRuns['recent']>>[number]): Subscri
       firedAt: new Date(run.firedAt).toISOString(),
       ...(run.error != null && CODE.test(run.error) && { reason: run.error }),
       ...(run.conversationId && { conversationId: run.conversationId }),
+      ...(run.reply != null && {
+        reply: {
+          status: run.reply.state,
+          ...(run.reply.code != null && CODE.test(run.reply.code) && { code: run.reply.code }),
+        },
+      }),
     },
   ];
 }
@@ -225,6 +232,7 @@ interface Shaped {
   prompt?: string;
   when?: SubscriptionWhen | null;
   group?: SubscriptionGroup | null;
+  after?: SubscriptionAction[] | null;
 }
 
 /**
@@ -249,7 +257,8 @@ function fits(shaped: Shaped, connection: Connection): void {
     (shaped.window != null && !shape.window) ||
     (shaped.watch === true && !shape.watch) ||
     (shaped.when != null && shape.conditions !== true) ||
-    (shaped.group != null && !(shape.groups ?? []).includes(shaped.group.by))
+    (shaped.group != null && !(shape.groups ?? []).includes(shaped.group.by)) ||
+    (shaped.after?.some((action) => action.kind === 'reply') === true && shape.reply !== true)
   ) {
     throw new Refusal('subscription_invalid');
   }
@@ -289,7 +298,7 @@ function grouping(connection: Connection): SubscriptionGroup | undefined {
  * instructions only when they place a field, since which fields are text is the provider's.
  */
 const shapes = (patch: Shaped & { events?: unknown }): boolean =>
-  ['events', 'filters', 'actors', 'bots', 'window', 'watch', 'when', 'group'].some(
+  ['events', 'filters', 'actors', 'bots', 'window', 'watch', 'when', 'group', 'after'].some(
     (key) => patch[key as keyof typeof patch] !== undefined,
   ) ||
   (patch.prompt != null && placeholders(patch.prompt).length > 0);
@@ -382,6 +391,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         actors: [...ACTOR_RULES],
         placeholders: true,
         rules: limit,
+        reply: true,
       });
     }),
 
