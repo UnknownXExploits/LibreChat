@@ -69,9 +69,10 @@ export function createTokenHandlers(deps: TokenHandlersDeps): {
   remove: (req: ServerRequest, res: Response) => Promise<Response>;
   /**
    * Deletes the webhooks a token connection made, for a removal made another way, such as by
-   * an operator. Never throws: one left behind is logged by the connection's id.
+   * an operator: `false` while a reconcile under way holds the connection, so the removal is to
+   * be tried again. One GitHub could not delete is logged by the connection's id and left.
    */
-  clear: (connection: Pick<Connection, 'id' | 'kind'>) => Promise<void>;
+  clear: (connection: Pick<Connection, 'id' | 'kind'>) => Promise<boolean>;
 } {
   /**
    * GitHub's token connections as the deployment has them now, and whether a new one may be
@@ -158,7 +159,9 @@ export function createTokenHandlers(deps: TokenHandlersDeps): {
         return res.status(403).json({ error: 'Forbidden' });
       }
       // Its webhooks first: once the record is gone, nothing knows to delete them.
-      await clear(connection);
+      if (!(await clear(connection))) {
+        return refuse(res, 409, ConnectionError.unavailable, 'Its webhooks are being updated');
+      }
       if (!(await deps.connections.remove(connection.id))) {
         return refuse(res, 404, ConnectionError.missing, 'Connection not found');
       }
@@ -171,17 +174,20 @@ export function createTokenHandlers(deps: TokenHandlersDeps): {
     }
   }
 
-  async function clear(connection: Pick<Connection, 'id' | 'kind'>): Promise<void> {
-    if (connection.kind !== 'github_token') return;
+  async function clear(connection: Pick<Connection, 'id' | 'kind'>): Promise<boolean> {
+    if (connection.kind !== 'github_token') return true;
     try {
       const available = await opened();
-      if (available != null && (await available.hooks.clear(connection.id))) return;
+      const done = available == null ? 'left' : await available.hooks.clear(connection.id);
+      if (done === 'busy') return false;
+      if (done === 'cleared') return true;
     } catch (error) {
       logger.warn('[events] a token connection webhooks could not be cleared', {
         error: error instanceof Error ? error.name : 'unknown',
       });
     }
     logger.warn(`[events] token connection ${connection.id} left webhooks at GitHub`);
+    return true;
   }
 
   return { create, remove, clear };
@@ -244,7 +250,7 @@ export function createTokenStore(deps: {
     hooked: (id, hooks) => deps.connections.hooked(id, hooks),
     tokens: (limit) => deps.connections.tokens(limit),
     wanted: (connection) => deps.subscriptions.listening(connection),
-    lease: (id) => deps.connections.lease(id),
+    lease: (id, ask) => deps.connections.lease(id, ask),
     settled: (id) => deps.connections.settled(id),
     ingress: (id) => `${origin}/api/agents/events/in/github/${id}`,
   };

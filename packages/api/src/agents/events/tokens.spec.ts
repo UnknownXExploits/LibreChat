@@ -86,7 +86,7 @@ beforeEach(async () => {
       async () => 'ok',
     ),
     reconcile: jest.fn<Promise<boolean>, [string]>(async () => true),
-    clear: jest.fn<Promise<boolean>, [string]>(async () => true),
+    clear: jest.fn<ReturnType<TokenHooks['clear']>, [string]>(async () => 'cleared'),
   };
   jest.clearAllMocks();
 });
@@ -149,6 +149,15 @@ describe('removing a GitHub token connection', () => {
     expect(hooks.clear).toHaveBeenCalledWith(made.body.id);
     expect(sharing.forget).toHaveBeenCalled();
     expect(await connections.held(made.body.id)).toBeNull();
+  });
+
+  it('is refused while a reconcile under way holds the connection, and keeps it', async () => {
+    const made = await request(build()).post('/tokens').send({ token: TOKEN });
+    hooks.clear.mockResolvedValueOnce('busy');
+    const res = await request(build()).delete(`/tokens/${made.body.id}`);
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe(ConnectionError.unavailable);
+    expect(await connections.held(made.body.id)).not.toBeNull();
   });
 
   it('answers a connection that is no token connection, or not shared, as missing', async () => {

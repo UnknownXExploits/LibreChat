@@ -357,7 +357,7 @@ export interface TokenStore {
    * Takes the connection's reconcile lease: `true` for the one pass that may run now. A pass that
    * does not get it marks the connection to be reconciled again by the holder.
    */
-  lease(id: string): Promise<boolean>;
+  lease(id: string, ask?: boolean): Promise<boolean>;
   /**
    * Gives the lease back once a pass's webhooks are saved: `true` when another pass asked for one
    * meanwhile, which the holder then runs before letting go.
@@ -389,10 +389,12 @@ export interface TokenHooks {
   /** Brings one connection's webhooks in line with its subscriptions; `true` when all are. */
   reconcile(connection: string): Promise<boolean>;
   /**
-   * Deletes every webhook a connection made, before the connection itself is removed: `true`
-   * when none is left behind. One GitHub could not be asked about is left to its owner.
+   * Deletes every webhook a connection made, before the connection itself is removed. It waits
+   * for a pass under way to finish and holds the connection's lease until the record is gone, so
+   * no pass makes a webhook after it: `busy` when a pass kept the lease too long, `left` when
+   * GitHub could not delete one (it is left to its owner), `cleared` otherwise.
    */
-  clear(connection: string): Promise<boolean>;
+  clear(connection: string): Promise<'cleared' | 'left' | 'busy'>;
 }
 
 /** What a provider's own client is built with. */

@@ -67,7 +67,7 @@ export interface AdminConnectionDeps {
    * Deletes the webhooks a token connection made before it is removed: once its record is
    * gone, nothing knows to. Absent, they stay at GitHub and fail until their owner deletes them.
    */
-  clear?: (connection: Pick<Connection, 'id' | 'kind'>) => Promise<void>;
+  clear?: (connection: Pick<Connection, 'id' | 'kind'>) => Promise<boolean>;
 }
 
 /** Where a provider posts its app's deliveries, below the deployment's public origin. */
@@ -558,21 +558,26 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
     if (connection == null) {
       return res;
     }
-    await deps.clear?.(connection);
     const done = await audited(
       req,
       res,
       entry('event_connection.removed', connection),
-      async (): Promise<Result<true>> =>
-        (await connections.remove(connection.id))
+      async (): Promise<Result<true>> => {
+        // A token connection's webhooks go first, only once the removal is on record: once the
+        // record is gone, nothing knows to delete them.
+        if (deps.clear && !(await deps.clear(connection))) return { ok: false, reason: 'busy' };
+        return (await connections.remove(connection.id))
           ? { ok: true, value: true }
-          : { ok: false, reason: 'missing' },
+          : { ok: false, reason: 'missing' };
+      },
     );
     if (done == null) {
       return res;
     }
     if (!done.ok) {
-      return refuse(res, 404, ConnectionError.missing, 'Connection not found');
+      return done.reason === 'busy'
+        ? refuse(res, 409, ConnectionError.unavailable, 'Its webhooks are being updated')
+        : refuse(res, 404, ConnectionError.missing, 'Connection not found');
     }
     await deps.sharing?.forget(connection);
     const body: ConnectionRemoved = { id: connection.id, removed: true };

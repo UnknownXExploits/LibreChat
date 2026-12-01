@@ -111,9 +111,9 @@ function store(
         ...(repositories && { filters: { repositories } }),
       })),
     ingress: (id) => `${url}/api/agents/events/in/github/${id}`,
-    lease: async () => {
+    lease: async (_id, ask = true) => {
       if (saved.leased) {
-        saved.again = true;
+        if (ask) saved.again = true;
         return false;
       }
       saved.leased = true;
@@ -202,6 +202,32 @@ describe('reconciling a token connection webhooks', () => {
     await open(github, moved.tokens).reconcile(ID);
     expect(github.calls.filter((call) => call.method === 'PATCH')).toHaveLength(1);
     expect(github.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+  });
+
+  it('waits for a pass under way before clearing, and says so when it never ends', async () => {
+    const github = fakeGitHub();
+    const { tokens, saved } = store([
+      { events: ['github.check_suite.completed'], repositories: ['octo/widgets'] },
+    ]);
+    const naps: number[] = [];
+    const hooks = gitHubTokenHooks(
+      createTokenClient({ host: 'github.com', timeoutMs: 1_000 }, github),
+      tokens,
+      async (ms) => {
+        naps.push(ms);
+      },
+    );
+    await hooks.reconcile(ID);
+    saved.leased = true;
+    await expect(hooks.clear(ID)).resolves.toBe('busy');
+    // Waiting asks the holder for nothing: it is not made to run again.
+    expect(saved.again).toBe(false);
+    expect(naps.length).toBeGreaterThan(1);
+    saved.leased = false;
+    await expect(hooks.clear(ID)).resolves.toBe('cleared');
+    expect(github.hooks.get('octo/widgets')).toEqual([]);
+    // The lease is kept: no pass makes a webhook between the clear and the removal.
+    expect(saved.leased).toBe(true);
   });
 
   it('runs one pass at a time, and once more for a change that arrived while it ran', async () => {
@@ -294,7 +320,7 @@ describe('reconciling a token connection webhooks', () => {
     await hooks.reconcile(ID);
     expect(github.hooks.get('octo/gears')).toEqual([]);
     expect(saved.hooks.map((hook) => hook.target)).toEqual(['octo/widgets']);
-    await expect(hooks.clear(ID)).resolves.toBe(true);
+    await expect(hooks.clear(ID)).resolves.toBe('cleared');
     expect(github.hooks.get('octo/widgets')).toEqual([]);
   });
 

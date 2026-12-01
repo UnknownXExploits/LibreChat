@@ -191,9 +191,10 @@ export type Connections = {
   hooks: (ids: string[]) => Promise<Map<string, ConnectionHook[]>>;
   /**
    * Takes a token connection's reconcile lease, held at most five minutes: `true` for the one
-   * caller that holds it. One that finds it held marks the connection to be reconciled again.
+   * caller that holds it. One that finds it held marks the connection to be reconciled again,
+   * unless `ask` is false, as for a removal that waits for the holder instead.
    */
-  lease: (id: string) => Promise<boolean>;
+  lease: (id: string, ask?: boolean) => Promise<boolean>;
   /** Gives the lease back: `true` when a pass asked for another meanwhile, keeping the lease. */
   settled: (id: string) => Promise<boolean>;
   /**
@@ -732,7 +733,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     return rows.map(view);
   }
 
-  async function lease(id: string): Promise<boolean> {
+  async function lease(id: string, ask = true): Promise<boolean> {
     const now = new Date();
     return runAsSystem(async () => {
       const taken = await Model.updateOne(
@@ -747,7 +748,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
         { $set: { hooksLease: now, hooksAgain: false } },
       );
       if (taken.modifiedCount === 1) return true;
-      await Model.updateOne({ id, kind: 'github_token' }, { $set: { hooksAgain: true } });
+      if (ask) await Model.updateOne({ id, kind: 'github_token' }, { $set: { hooksAgain: true } });
       return false;
     });
   }

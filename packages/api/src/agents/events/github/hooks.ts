@@ -105,6 +105,7 @@ async function ask<T>(
 export function gitHubTokenHooks(
   client: TokenClient,
   store: TokenStore,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 ): TokenHooks & {
   renew: (renewing: Renewing) => Promise<Renewal>;
 } {
@@ -221,16 +222,26 @@ export function gitHubTokenHooks(
     return 'ok';
   }
 
-  async function clear(id: string): Promise<boolean> {
-    const held = await store.held(id);
-    if (held == null) return true;
-    let cleared = true;
-    for (const hook of held.hooks) {
-      if (hook.id == null) continue;
-      const removed = await ask(() => client.remove(held.token, hook.target, hook.id as number));
-      if (!removed.ok) cleared = false;
+  /** How long a removal waits for a pass under way, in tries a second apart. */
+  const WAITS = 15;
+
+  async function clear(id: string): Promise<'cleared' | 'left' | 'busy'> {
+    // Held, never handed back: the record is removed next, and a lease it leaves lapses.
+    let held = false;
+    for (let tries = 0; !held && tries < WAITS; tries++) {
+      held = await store.lease(id, false);
+      if (!held) await sleep(1000);
     }
-    return cleared;
+    if (!held) return 'busy';
+    const found = await store.held(id);
+    if (found == null) return 'cleared';
+    let left = false;
+    for (const hook of found.hooks) {
+      if (hook.id == null) continue;
+      const removed = await ask(() => client.remove(found.token, hook.target, hook.id as number));
+      if (!removed.ok) left = true;
+    }
+    return left ? 'left' : 'cleared';
   }
 
   async function renew(renewing: Renewing): Promise<Renewal> {
