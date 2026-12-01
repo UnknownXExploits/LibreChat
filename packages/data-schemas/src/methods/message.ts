@@ -1011,10 +1011,7 @@ export interface MessageMethods {
     tenantId?: string;
     limitPerThread: number;
   }): Promise<ParentSubagentTaskRecord[]>;
-  getMessage(
-    params: { user: string; messageId: string },
-    options?: PublicationRead,
-  ): Promise<IMessage | null>;
+  getMessage(params: { user: string; messageId: string }): Promise<IMessage | null>;
   getBranchLinks(
     params: { user: string; conversationId: string },
     options?: PublicationRead,
@@ -5157,9 +5154,9 @@ export function createMessageMethods(
     hasSampledTraceMessage,
     getMessagesForSubagentThreadView,
     listSubagentTasksForThreads,
-    getMessage: (identity, options) =>
+    getMessage: (identity) =>
       deps.readPlaygroundMessage
-        ? deps.readPlaygroundMessage(identity, (witness) => getMessage(identity, witness), options)
+        ? deps.readPlaygroundMessage(identity, (witness) => getMessage(identity, witness))
         : getMessage(identity),
     getBranchLinks: (scope, options) =>
       readHistory(scope, (witness) => getBranchLinks(scope, witness), options),
